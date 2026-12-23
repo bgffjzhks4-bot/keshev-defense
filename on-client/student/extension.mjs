@@ -580,7 +580,97 @@ export function createStudentView() {
       if (inp.checkedAt) root.appendChild(line('p', '확인 시각: ' + inp.checkedAt));
       return root;
     },
-    renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
+    // 20단계: 설치 패키지의 정확한 버전을 OSV 취약점 정보와 대조하고, 미조회·일부 실패를 구분.
+    // 조회 실패·미조회를 "취약점 없음"으로 보이게 하지 않고, 일부 조회 실패 시 이미 받은 취약점 ID는 유지.
+    // 설치된 정확한 버전만 쓰고(범위 금지), 매번 새 요소라 이전 표가 현재 결과처럼 남지 않는다.
+    renderVulnerabilities(input) {
+      const inp = input || {};
+      const root = document.createElement('section');
+      root.className = 'student-vulnerabilities-view';
+      root.appendChild(line('h4', '설치 패키지 취약점 조회'));
+      const status = inp.status;
+
+      if (!status || status === 'idle') {
+        root.appendChild(line('p', '조회 전 (아직 조회하지 않았습니다)'));
+        return root;
+      }
+      if (status === 'loading') {
+        root.appendChild(line('p', '조회 중'));
+        return root;
+      }
+      if (status === 'error') {
+        const code = inp.error && inp.error.code ? inp.error.code : 'UNKNOWN';
+        const msg = inp.error && inp.error.message ? inp.error.message : '확인 불가';
+        root.appendChild(line('p', '조회 실패: ' + code, 'vuln-error'));
+        root.appendChild(line('p', msg));
+        root.appendChild(line('p', '이전 조회 결과는 현재 결과가 아닙니다. 조회 실패를 "취약점 없음"으로 보지 마세요.'));
+        return root;
+      }
+      if (status !== 'ok' || !inp.data) {
+        root.appendChild(line('p', '조회 결과를 확인할 수 없습니다(확인 불가).'));
+        return root;
+      }
+
+      const data = inp.data;
+      const SCAN_KO = {
+        complete: '모두 조회',
+        partial: '일부 조회 실패',
+        not_checked: '아직 조회 안 함',
+        not_configured: '조회 준비 미완료(프로젝트 설정 없음)',
+        unverifiable: 'lock 파일 확인 불가',
+      };
+      root.appendChild(line('p', '조회 상태: ' + (SCAN_KO[data.status] || '확인 불가') + '(' + data.status + ')', 'vuln-status'));
+
+      if (data.status === 'not_checked') root.appendChild(line('p', '승인된 공개 조회 대상이 없습니다(미조회). 대상 경로·허용 패키지는 운영자가 준비합니다.'));
+      if (data.status === 'not_configured') root.appendChild(line('p', '조회 대상 프로젝트 설정이 없습니다(미조회). 대상은 운영자가 준비하며 학생이 임의로 설정을 바꾸지 않습니다.'));
+      if (data.status === 'partial') root.appendChild(line('p', '일부 패키지 조회에 실패했습니다. 이미 받은 취약점 ID는 그대로 둡니다. 조회 실패는 "취약점 없음"이 아닙니다.'));
+      if (data.status === 'unverifiable') root.appendChild(line('p', 'lock 파일을 확인할 수 없습니다. 조회 결과를 신뢰할 수 없습니다.'));
+
+      // 전체 결과 메타: 전달된 경우에만 표시.
+      if (data.lockfileVersion !== undefined && data.lockfileVersion !== null) root.appendChild(line('p', 'lock 파일 버전: ' + data.lockfileVersion));
+      if (data.lockfileHash) root.appendChild(line('p', 'lock 파일 해시: ' + data.lockfileHash));
+      if (data.checkedAt) root.appendChild(line('p', '확인 시각: ' + data.checkedAt));
+
+      const packages = Array.isArray(data.packages) ? data.packages : [];
+      if (packages.length === 0) {
+        root.appendChild(line('p', '표시할 패키지가 없습니다.'));
+      } else {
+        const PKG_KO = {
+          known_vulnerabilities: '알려진 항목 있음',
+          none_found: '알려진 항목 없음',
+          unverifiable: '조회 확인 불가',
+        };
+        const list = document.createElement('ul');
+        packages.forEach((p) => {
+          const li = document.createElement('li');
+          li.setAttribute('data-student-package-name', p.name);
+          li.setAttribute('data-student-package-version', p.version);
+          // 설치된 정확한 버전만 표시(^1.2.0 같은 범위를 쓰지 않는다).
+          li.appendChild(line('p', p.name + ' @ ' + p.version + ' — ' + (PKG_KO[p.status] || '확인 불가') + '(' + p.status + ')'));
+          if (p.source) li.appendChild(line('p', '출처: ' + p.source));
+          if (p.checkedAt) li.appendChild(line('p', '확인 시각: ' + p.checkedAt));
+          const vulns = Array.isArray(p.vulnerabilities) ? p.vulnerabilities : [];
+          // 조회 확인 불가인데 받은 취약점이 있으면, 일부만 확인됐고 전체는 확인 불가임을 밝히고 ID는 유지.
+          if (p.status === 'unverifiable' && vulns.length > 0) {
+            li.appendChild(line('p', '일부 확인 · 전체 조회 확인 불가 (받은 취약점 ID는 지우지 않습니다)'));
+          }
+          if (vulns.length > 0) {
+            const vUl = document.createElement('ul');
+            vulns.forEach((v) => vUl.appendChild(line('li', '취약점 ' + v.id + ' · 수정 시각 ' + v.modified)));
+            li.appendChild(vUl);
+          } else if (p.status === 'none_found') {
+            li.appendChild(line('p', '조회 범위에서 알려진 취약점 항목이 없습니다(none_found). 범위 밖까지 안전을 보장하지는 않습니다.'));
+          } else if (p.status === 'unverifiable') {
+            li.appendChild(line('p', '조회를 확인할 수 없습니다(unverifiable). "취약점 없음"이 아닙니다.'));
+          }
+          list.appendChild(li);
+        });
+        root.appendChild(list);
+      }
+
+      root.appendChild(line('p', 'OSV는 알려진 취약점 데이터베이스입니다. 조회 결과가 없다는 사실만으로 해당 패키지나 앱 전체의 안전을 보장하지는 않습니다.'));
+      return root;
+    },
     // 19단계: 조치 제안 → 사람 확인 → 서버 전달(ACK) → 실제 효과 확인을 구분해 표시.
     // ACK(executing/pending)를 성공으로 보이게 하지 않고, succeeded 는 observation.effectApplied===true 일 때만 효과 확인.
     // unknown 은 성공/효과 없음으로 단정하지 않고 결과 재조회 안내. 버튼은 만들지 않고 제공 화면 버튼을 안내.
