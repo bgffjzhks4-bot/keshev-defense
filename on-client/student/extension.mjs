@@ -8,14 +8,18 @@
 //  - devices.data: [{ id, label, status }], sessions.data: [{ id, status }]
 //  - 기기 status: compliant / noncompliant / unknown
 //  - 세션 status: active / expired / revoked / unknown
+// 14단계: renderDecision — 선택한 업무 앱 한 개의 접근 판정과 이유를 보여 줍니다.
+//  - 입력: { status, mode, data?, error?, appId }. status: idle/loading/ok/error
+//  - data: { appId, decision, reason, checkedAt }. decision: allow/deny/challenge/unknown
 // document.createElement 와 textContent 만 사용하고 DOM 요소 하나를 돌려줍니다(innerHTML 금지).
-// 상태를 색이 아니라 글자로 구분하고, 오류일 때 이전 사용자 값이 남지 않게 매번 새 요소를 만듭니다.
+// 상태를 색이 아니라 글자로 구분하고, 오류/재요청 시 이전 값이 남지 않게 매번 새 요소를 만듭니다.
 
 const DEVICE_STATUS_KO = { compliant: '보안 기준 충족', noncompliant: '보안 기준 미충족', unknown: '확인 불가' };
 const SESSION_STATUS_KO = { active: '활성', expired: '만료', revoked: '철회됨', unknown: '확인 불가' };
 const MODE_KO = { demo: '예제 자료', disconnected: '연결 없음', unknown: '확인 불가' };
 const DEVICE_ABNORMAL = new Set(['noncompliant', 'unknown']);
 const SESSION_ABNORMAL = new Set(['expired', 'revoked', 'unknown']);
+const DECISION_KO = { allow: '허용', deny: '거부', challenge: '추가 확인 필요', unknown: '확인 불가' };
 
 function line(tag, text, className) {
   const node = document.createElement(tag);
@@ -79,9 +83,9 @@ function renderDeviceList(devices) {
       box.appendChild(line('p', '등록된 기기가 없습니다'));
     } else {
       const ul = document.createElement('ul');
-      for (const d of devices.data) {
-        ul.appendChild(line('li', (d.label || d.id || '확인 불가') + ' · ' + deviceStatusText(d.status),
-          DEVICE_ABNORMAL.has(d.status) ? 'identity-warn' : null));
+      for (const dv of devices.data) {
+        ul.appendChild(line('li', (dv.label || dv.id || '확인 불가') + ' · ' + deviceStatusText(dv.status),
+          DEVICE_ABNORMAL.has(dv.status) ? 'identity-warn' : null));
       }
       box.appendChild(ul);
     }
@@ -131,7 +135,48 @@ export function createStudentView() {
       root.appendChild(renderSessionList(data.sessions));
       return root;
     },
-    renderDecision() { return '학생 구현 대기: 서버의 판정과 이유를 연결하세요.'; },
+    renderDecision(input) {
+      const d = input || {};
+      const root = document.createElement('section');
+      root.className = 'student-decision-view';
+      root.appendChild(line('h4', '업무 앱 접근 판정'));
+      const status = d.status;
+      if (!status || status === 'idle') {
+        root.appendChild(line('p', '앱을 골라 접속을 요청하세요'));
+      } else if (status === 'loading') {
+        root.appendChild(line('p', '판정 확인 중'));
+      } else if (status === 'error') {
+        const msg = d.error && d.error.message ? d.error.message : '확인 불가';
+        root.appendChild(line('p', '요청 실패: ' + msg, 'decision-error'));
+        root.appendChild(line('p', '요청이 실패한 것이며, 접근 거부(deny) 판정이 아닙니다.'));
+      } else if (status === 'ok' && d.data) {
+        const data = d.data;
+        const dec = data.decision;
+        let text;
+        let warn = false;
+        if (dec === 'allow') {
+          text = '판정: 허용(allow)';
+        } else if (dec === 'deny') {
+          text = '판정: 거부(deny)'; warn = true;
+        } else if (dec === 'challenge') {
+          text = '판정: 추가 확인 필요(challenge)'; warn = true;
+        } else {
+          // unknown 이거나 네 값이 아니면 확인 불가로 처리하고, 허용처럼 보이지 않게 한다.
+          text = '판정: 확인 불가(' + (dec || 'unknown') + ') — 허용되지 않음'; warn = true;
+        }
+        root.appendChild(line('p', text, warn ? 'decision-warn' : null));
+        if (dec === 'challenge') {
+          root.appendChild(line('p', '추가 인증이 필요하며, 이 앱이 확인 절차를 대신 수행하지 않습니다.'));
+        }
+        if (data.appId) root.appendChild(line('p', '앱: ' + data.appId));
+        if (data.reason) root.appendChild(line('p', '이유: ' + data.reason));
+        if (data.checkedAt) root.appendChild(line('p', '판정 시각: ' + data.checkedAt));
+      } else {
+        root.appendChild(line('p', '확인 불가'));
+      }
+      if (d.mode === 'demo') root.appendChild(line('p', '예제 자료', 'decision-mode'));
+      return root;
+    },
     renderEvents() { return '학생 구현 대기: 본인 접속·XDR 기록을 연결하세요.'; },
     renderStatus() { return '학생 구현 대기: 기기·세션·알림과 연결 점검 상태를 구분하세요.'; },
     renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
