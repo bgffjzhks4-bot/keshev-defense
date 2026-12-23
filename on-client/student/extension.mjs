@@ -1,18 +1,11 @@
 // 이 파일은 학생이 같은 프로젝트에서 이어서 구현합니다.
 // 제공 UI를 받은 것만으로 단계 완료를 인정하지 않습니다.
-
-// 13단계: renderIdentity — 지금 로그인한 사용자·기기·세션을 상태에 맞게 보여 주고,
-// 다시 불러오면 새 값으로 바꿉니다.
-// 입력: { me, devices, sessions }. 셋 다 { status, mode, data?, error? }
-//  - me.data: { user:{id,label}, device:{id,label,status}, session:{id,status} }
-//  - devices.data: [{ id, label, status }], sessions.data: [{ id, status }]
-//  - 기기 status: compliant / noncompliant / unknown
-//  - 세션 status: active / expired / revoked / unknown
-// 14단계: renderDecision — 선택한 업무 앱 한 개의 접근 판정과 이유를 보여 줍니다.
-//  - 입력: { status, mode, data?, error?, appId }. status: idle/loading/ok/error
-//  - data: { appId, decision, reason, checkedAt }. decision: allow/deny/challenge/unknown
-// document.createElement 와 textContent 만 사용하고 DOM 요소 하나를 돌려줍니다(innerHTML 금지).
-// 상태를 색이 아니라 글자로 구분하고, 오류/재요청 시 이전 값이 남지 않게 매번 새 요소를 만듭니다.
+//
+// 13단계 renderIdentity: 로그인 사용자·기기·세션을 상태에 맞게 표시.
+// 14단계 renderDecision: 선택한 업무 앱의 접근 판정(허용·거부·추가확인·확인불가)과 이유·시각.
+// 15단계 renderEvents: 접속(access)·XDR(xdr) 기록 목록(최신순)+필터 3개+상세(근거·규칙·세 상태).
+// 공통: document.createElement 와 textContent 만 사용(innerHTML 금지). 매번 새 DOM 요소를 만들어
+// 돌려주므로 오류·다시 불러오기 시 이전 값/상세가 남지 않는다. 원본 배열·서버 데이터는 고치지 않는다.
 
 const DEVICE_STATUS_KO = { compliant: '보안 기준 충족', noncompliant: '보안 기준 미충족', unknown: '확인 불가' };
 const SESSION_STATUS_KO = { active: '활성', expired: '만료', revoked: '철회됨', unknown: '확인 불가' };
@@ -20,6 +13,8 @@ const MODE_KO = { demo: '예제 자료', disconnected: '연결 없음', unknown:
 const DEVICE_ABNORMAL = new Set(['noncompliant', 'unknown']);
 const SESSION_ABNORMAL = new Set(['expired', 'revoked', 'unknown']);
 const DECISION_KO = { allow: '허용', deny: '거부', challenge: '추가 확인 필요', unknown: '확인 불가' };
+const KIND_KO = { access: '접속', xdr: 'XDR 경보' };
+const ACCESS_KO = { allowed: '허용', denied: '거부', unknown: '확인 불가' };
 
 function line(tag, text, className) {
   const node = document.createElement(tag);
@@ -28,7 +23,6 @@ function line(tag, text, className) {
   return node;
 }
 
-// 비정상 상태는 글자로도 정상과 다르게 보이도록 ' — 주의'를 덧붙인다.
 function deviceStatusText(status) {
   const ko = DEVICE_STATUS_KO[status] || '확인 불가';
   return DEVICE_ABNORMAL.has(status) ? ko + ' — 주의' : ko;
@@ -37,11 +31,16 @@ function sessionStatusText(status) {
   const ko = SESSION_STATUS_KO[status] || '확인 불가';
   return SESSION_ABNORMAL.has(status) ? ko + ' — 주의' : ko;
 }
-
-// loading·error 상태에서도 전달받은 mode(예제 자료·연결 없음·확인 불가) 안내를 함께 보여 준다.
 function appendModeNote(box, resource) {
   const note = resource && MODE_KO[resource.mode];
-  if (note) box.appendChild(line('p', note, 'identity-mode'));
+  if (note) box.appendChild(line('p', note, 'student-mode'));
+}
+
+// 원래 값과 한국어 설명을 함께. 알 수 없으면 확인 불가(unknown).
+function codeText(koMap, v) {
+  const raw = (v == null || v === '') ? 'unknown' : v;
+  const ko = koMap[v] || '확인 불가';
+  return ko + '(' + raw + ')';
 }
 
 function renderMe(me) {
@@ -123,13 +122,37 @@ function renderSessionList(sessions) {
   return box;
 }
 
+// 15단계: 필터 선택 상자 하나를 만든다(접근 가능한 이름 = labelText).
+function makeSelect(labelText, values, koMap) {
+  const wrap = document.createElement('label');
+  wrap.className = 'events-filter';
+  wrap.appendChild(line('span', labelText));
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', labelText);
+  const all = document.createElement('option');
+  all.value = 'all';
+  all.textContent = '전체(all)';
+  select.appendChild(all);
+  for (const v of values) {
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = koMap && koMap[v] ? koMap[v] + '(' + v + ')' : String(v);
+    select.appendChild(o);
+  }
+  wrap.appendChild(select);
+  return { wrap, select };
+}
+
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
 export function createStudentView() {
   return {
     renderIdentity(input) {
       const data = input || {};
       const root = document.createElement('section');
       root.className = 'student-identity-view';
-      // 매번 새 요소를 만들어 돌려주므로, 오류·다시 불러오기 시 이전 사용자·기기·세션 값이 남지 않는다.
       root.appendChild(renderMe(data.me));
       root.appendChild(renderDeviceList(data.devices));
       root.appendChild(renderSessionList(data.sessions));
@@ -161,7 +184,6 @@ export function createStudentView() {
         } else if (dec === 'challenge') {
           text = '판정: 추가 확인 필요(challenge)'; warn = true;
         } else {
-          // unknown 이거나 네 값이 아니면 확인 불가로 처리하고, 허용처럼 보이지 않게 한다.
           text = '판정: 확인 불가(' + (dec || 'unknown') + ') — 허용되지 않음'; warn = true;
         }
         root.appendChild(line('p', text, warn ? 'decision-warn' : null));
@@ -177,7 +199,132 @@ export function createStudentView() {
       if (d.mode === 'demo') root.appendChild(line('p', '예제 자료', 'decision-mode'));
       return root;
     },
-    renderEvents() { return '학생 구현 대기: 본인 접속·XDR 기록을 연결하세요.'; },
+    renderEvents(input) {
+      const inp = input || {};
+      const root = document.createElement('section');
+      root.className = 'student-events-view';
+      root.appendChild(line('h4', '보안 기록 (접속·XDR)'));
+      const status = inp.status;
+
+      if (status === 'loading') {
+        root.appendChild(line('p', '불러오는 중'));
+        appendModeNote(root, inp);
+        return root;
+      }
+      if (status === 'error') {
+        const msg = inp.error && inp.error.message ? inp.error.message : '확인 불가';
+        const code = inp.error && inp.error.code;
+        if (code === 'CONTRACT_MISMATCH') {
+          root.appendChild(line('p', '확인 불가: 기록 응답을 확인할 수 없습니다 (' + msg + ')', 'events-error'));
+        } else {
+          root.appendChild(line('p', '기록을 불러오지 못했습니다: ' + msg, 'events-error'));
+        }
+        appendModeNote(root, inp);
+        return root;
+      }
+      if (status !== 'ok') {
+        root.appendChild(line('p', '확인 불가'));
+        return root;
+      }
+
+      const given = Array.isArray(inp.data) ? inp.data.slice() : [];
+      if (given.length === 0) {
+        root.appendChild(line('p', '표시할 기록이 없습니다'));
+        appendModeNote(root, inp);
+        return root;
+      }
+
+      // 원본을 건드리지 않도록 복사본을 at 기준 최신순으로 정렬한다.
+      const sorted = given.slice().sort((a, b) => {
+        const ta = Date.parse(a && a.at);
+        const tb = Date.parse(b && b.at);
+        if (!Number.isNaN(ta) && !Number.isNaN(tb)) return tb - ta;
+        return String((b && b.at) || '').localeCompare(String((a && a.at) || ''));
+      });
+
+      const kinds = [...new Set(sorted.map(r => r.kind).filter(v => v != null))];
+      const apps = [...new Set(sorted.map(r => r.appId).filter(v => v != null && v !== ''))];
+      const accesses = [...new Set(sorted.map(r => r.state && r.state.access).filter(v => v != null))];
+
+      const filters = document.createElement('div');
+      filters.className = 'events-filters';
+      const kindSel = makeSelect('기록 종류', kinds, KIND_KO);
+      const appSel = makeSelect('업무 앱', apps, null);
+      const accSel = makeSelect('접속 상태', accesses, ACCESS_KO);
+      filters.appendChild(kindSel.wrap);
+      filters.appendChild(appSel.wrap);
+      filters.appendChild(accSel.wrap);
+      root.appendChild(filters);
+
+      const listBox = document.createElement('div');
+      listBox.className = 'events-list';
+      root.appendChild(listBox);
+      const detailBox = document.createElement('div');
+      detailBox.className = 'events-detail';
+      root.appendChild(detailBox);
+
+      function showDetail(ev) {
+        clearNode(detailBox);
+        detailBox.setAttribute('data-student-event-detail', ev.id);
+        detailBox.appendChild(line('h5', '상세: ' + ev.id));
+        detailBox.appendChild(line('p', '앱: ' + ((ev.appId != null && ev.appId !== '') ? ev.appId : '앱을 확인할 수 없음')));
+        detailBox.appendChild(line('p', '근거(evidence)'));
+        const evUl = document.createElement('ul');
+        const evidence = Array.isArray(ev.evidence) ? ev.evidence : [];
+        if (evidence.length === 0) evUl.appendChild(line('li', '없음'));
+        else for (const e of evidence) evUl.appendChild(line('li', (e.id || '') + ': ' + (e.text || '')));
+        detailBox.appendChild(evUl);
+        detailBox.appendChild(line('p', '규칙(rules)'));
+        const rUl = document.createElement('ul');
+        const rules = Array.isArray(ev.rules) ? ev.rules : [];
+        if (rules.length === 0) rUl.appendChild(line('li', '없음'));
+        else for (const r of rules) rUl.appendChild(line('li', (r.id || '') + ': ' + (r.text || '')));
+        detailBox.appendChild(rUl);
+        const st = ev.state || {};
+        detailBox.appendChild(line('p', '접근 상태: ' + codeText(ACCESS_KO, st.access)));
+        detailBox.appendChild(line('p', '세션 상태: ' + codeText(SESSION_STATUS_KO, st.session)));
+        detailBox.appendChild(line('p', '기기 상태: ' + codeText(DEVICE_STATUS_KO, st.device)));
+      }
+
+      function renderList() {
+        clearNode(listBox);
+        const kv = kindSel.select.value;
+        const av = appSel.select.value;
+        const cv = accSel.select.value;
+        const filtered = sorted.filter(r =>
+          (kv === 'all' || r.kind === kv)
+          && (av === 'all' || r.appId === av)
+          && (cv === 'all' || (r.state && r.state.access) === cv));
+        listBox.appendChild(line('p', '표시 ' + filtered.length + '건 / 받은 ' + sorted.length + '건'));
+        if (filtered.length === 0) {
+          listBox.appendChild(line('p', '조건에 맞는 기록이 없습니다'));
+          return;
+        }
+        const ul = document.createElement('ul');
+        for (const ev of filtered) {
+          const li = document.createElement('li');
+          li.setAttribute('data-student-event-id', ev.id);
+          const kindKo = KIND_KO[ev.kind] || ev.kind || '확인 불가';
+          const appTxt = (ev.appId != null && ev.appId !== '') ? ev.appId : '앱을 확인할 수 없음';
+          li.appendChild(line('span', '[' + (ev.at || '시각 없음') + '] ' + kindKo + '(' + (ev.kind || '') + ') · ' + appTxt + ' · ' + (ev.summary || '')));
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = '상세';
+          btn.setAttribute('aria-label', ev.id + ' 상세');
+          btn.addEventListener('click', () => showDetail(ev));
+          li.appendChild(btn);
+          ul.appendChild(li);
+        }
+        listBox.appendChild(ul);
+      }
+
+      kindSel.select.addEventListener('change', renderList);
+      appSel.select.addEventListener('change', renderList);
+      accSel.select.addEventListener('change', renderList);
+      renderList();
+      appendModeNote(root, inp);
+      return root;
+    },
     renderStatus() { return '학생 구현 대기: 기기·세션·알림과 연결 점검 상태를 구분하세요.'; },
     renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
     renderAiConnection() { return '학생 구현 대기: 모델 응답 점검과 실제 사건 설명을 구분하고 AI 오류·취소·수동 복구를 안내하세요.'; },
