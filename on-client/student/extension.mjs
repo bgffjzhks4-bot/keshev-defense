@@ -581,6 +581,104 @@ export function createStudentView() {
       return root;
     },
     renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
-    renderAction() { return '학생 구현 대기: 현재 사건·조치·실제 대상·사람 확인·ACK와 원천 효과·unknown을 구분하세요.'; },
+    // 19단계: 조치 제안 → 사람 확인 → 서버 전달(ACK) → 실제 효과 확인을 구분해 표시.
+    // ACK(executing/pending)를 성공으로 보이게 하지 않고, succeeded 는 observation.effectApplied===true 일 때만 효과 확인.
+    // unknown 은 성공/효과 없음으로 단정하지 않고 결과 재조회 안내. 버튼은 만들지 않고 제공 화면 버튼을 안내.
+    renderAction(input) {
+      const inp = input || {};
+      const root = document.createElement('section');
+      root.className = 'student-action-view';
+      root.appendChild(line('h4', '보안 조치 요청 상태'));
+      const status = inp.status || 'idle';
+      const ev = inp.event || null;
+      const target = inp.target || null;
+      const receipt = inp.receipt || null;
+      const obs = inp.observation || null;
+
+      const STATUS_KO = {
+        idle: '아직 미실행',
+        loading: '조치 준비 또는 결과 조회 중',
+        prepared: '준비됨 · 아직 실행하지 않음',
+        executing: '서버에 전달 중 · 아직 결과 없음(완료 아님)',
+        pending: '서버 접수 · 처리 중 · 서버가 받았다는 것(ACK)은 효과가 아님(완료 아님)',
+        succeeded: '효과 확인',
+        denied: '연동 시스템이 거절함',
+        failed: '연동 시스템 처리 실패',
+        unknown: '결과 불명',
+        expired: '확인 기한 지남 · 다시 준비 필요',
+        error: '요청이 처리되지 않음',
+      };
+
+      // 효과 확인은 succeeded 이면서 observation.effectApplied === true 일 때만.
+      const effectConfirmed = status === 'succeeded' && obs && obs.effectApplied === true;
+
+      // 상태 한 줄: 뜻 + 원래 status 값.
+      if (status === 'succeeded' && !effectConfirmed) {
+        root.appendChild(line('p', '상태: 결과 불명 — succeeded 이지만 실제 효과(effectApplied)가 확인되지 않았습니다. 효과 없음·성공으로 단정하지 말고 결과를 다시 조회하세요.(succeeded)', 'action-status'));
+      } else {
+        root.appendChild(line('p', '상태: ' + (STATUS_KO[status] || '확인 불가') + '(' + status + ')', 'action-status'));
+      }
+
+      // 상태별 보충.
+      if (status === 'idle') {
+        root.appendChild(line('p', '아직 아무 조치도 실행하지 않았습니다.'));
+      } else if (status === 'executing' || status === 'pending') {
+        root.appendChild(line('p', '아직 끝나지 않았습니다. 서버가 받아 처리 중이라는 뜻이며, 효과가 적용됐다는 뜻이 아닙니다.'));
+      } else if (status === 'unknown') {
+        root.appendChild(line('p', '성공으로도 효과 없음으로도 판단하지 않습니다. 연동 시스템 결과만 다시 조회하세요.'));
+      } else if (status === 'expired') {
+        root.appendChild(line('p', '사람 확인 기한이 지났습니다. 처음부터 다시 준비해야 합니다.'));
+      } else if (status === 'denied' || status === 'failed') {
+        root.appendChild(line('p', inp.message || '연동 시스템이 조치를 처리하지 않았습니다.'));
+      } else if (status === 'error') {
+        const code = inp.error && inp.error.code ? inp.error.code : 'UNKNOWN';
+        const msg = inp.error && inp.error.message ? inp.error.message : (inp.message || '확인 불가');
+        root.appendChild(line('p', '오류 코드: ' + code));
+        root.appendChild(line('p', msg));
+      }
+
+      // 사람 확인 기한 · 준비 안내.
+      if (inp.confirmationExpiresAt) {
+        root.appendChild(line('p', '사람 확인 기한: ' + inp.confirmationExpiresAt + ' (사람이 직접 확인해야 서버로 전달됩니다)'));
+      }
+      if (status === 'prepared') {
+        root.appendChild(line('p', '준비만 된 상태입니다. 아직 전달·실행되지 않았습니다.'));
+      }
+
+      // 효과 확인(succeeded + effectApplied===true)일 때만 관측 시각·영수증을 함께.
+      if (effectConfirmed) {
+        root.appendChild(line('p', '실제 효과 확인(succeeded): effectApplied: true'));
+        if (obs.observedAt) root.appendChild(line('p', '관측 시각: ' + obs.observedAt));
+        if (receipt && receipt.receiptId) root.appendChild(line('p', '영수증 ID: ' + receipt.receiptId));
+      }
+
+      // 현재 의도 묶음(받은 것만): 사건·근거·조치·대상·영수증.
+      const infoUl = document.createElement('ul');
+      const add = (label, val) => { if (val !== undefined && val !== null && val !== '') infoUl.appendChild(line('li', label + ': ' + val)); };
+      if (ev) {
+        add('사건 ID', ev.id);
+        const evid = Array.isArray(ev.evidence) ? ev.evidence.map((e) => e.id).join(', ') : '';
+        if (evid) infoUl.appendChild(line('li', '근거 ID: ' + evid));
+      }
+      add('조치 ID', inp.actionId);
+      if (target) { add('실제 대상 ID', target.id); add('대상 세대(generation)', target.generation); }
+      if (receipt) {
+        add('요청 ID', receipt.requestId);
+        add('영수증 ID', receipt.receiptId);
+        add('버전', receipt.version);
+      }
+      if (infoUl.childNodes.length > 0) {
+        root.appendChild(line('h5', '현재 조치 정보(받은 것만)'));
+        root.appendChild(infoUl);
+      }
+
+      root.appendChild(line('p', '이 화면은 상태만 보여 줍니다. 조치 준비·집행·결과 조회는 제공 화면의 버튼을 쓰세요. 확인 번호는 만들거나 저장하지 않습니다.'));
+
+      // 성공적으로 그린 요소에만 현재 사건·요청을 연결(받은 값 그대로).
+      if (ev && ev.id) root.setAttribute('data-student-action-event', ev.id);
+      if (receipt && receipt.requestId) root.setAttribute('data-student-action-request', receipt.requestId);
+
+      return root;
+    },
   };
 }
