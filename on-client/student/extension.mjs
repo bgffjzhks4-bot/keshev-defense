@@ -446,35 +446,138 @@ export function createStudentView() {
       }
       return root;
     },
+    // 18단계: AI 요약을 고른 기록의 근거·규칙·현재 상태와 이어서 보여 준다.
+    // 근거가 기록에 없으면 지어내지 않고, 실행됐다고 답한 설명은 거부한다.
+    // 성공 표식(data-student-explanation-event)은 성공한 설명에만 붙인다.
     renderExplanation(input) {
       const inp = input || {};
+      const STATE_KO = { access: '접속', session: '세션', device: '기기' };
       const root = document.createElement('section');
       root.className = 'student-explanation-view';
       root.appendChild(line('h4', 'AI 사건 설명'));
       const ev = inp.event;
       const ex = inp.explanation || {};
       const status = ex.status;
-      if (!ev || !status || status === 'idle') {
-        root.appendChild(line('p', '보안 기록에서 사건을 골라 설명을 요청하세요'));
-      } else if (status === 'loading') {
-        root.appendChild(line('p', 'AI 설명 확인 중'));
-      } else if (status === 'ok' && ex.data) {
-        // 실제 사건 설명이 실행된 경우에만 사건을 연결한다(모델 목록 점검과 구분).
-        root.setAttribute('data-student-explanation-event', ev.id);
-        root.appendChild(line('p', '사건 ID: ' + ev.id));
-        root.appendChild(line('p', '설명: ' + (ex.data.summary || '')));
-        if (inp.checkedAt) root.appendChild(line('p', '확인 시각: ' + inp.checkedAt));
-      } else if (status === 'error') {
+
+      // 기록을 아직 고르지 않음 → 먼저 고르도록 안내(성공 표식 없음).
+      if (!ev) {
+        root.appendChild(line('p', '보안 기록에서 기록을 먼저 고르세요'));
+        return root;
+      }
+      // 대기 상태.
+      if (!status || status === 'idle') {
+        root.appendChild(line('p', '설명을 요청하세요 (사건 ID: ' + ev.id + ')'));
+        return root;
+      }
+      // 요청 중.
+      if (status === 'loading') {
+        root.appendChild(line('p', 'AI 설명 확인 중 (사건 ID: ' + ev.id + ')'));
+        return root;
+      }
+      // 실패 → 안전한 코드·메시지만, 기록은 그대로(성공 표식 없음).
+      if (status === 'error') {
         const code = ex.error && ex.error.code ? ex.error.code : 'UNKNOWN';
         const msg = ex.error && ex.error.message ? ex.error.message : '확인 불가';
-        // 실패 화면에는 data-student-explanation-event 를 붙이지 않는다.
         root.appendChild(line('p', 'AI 설명 실패: ' + code, 'explanation-error'));
         root.appendChild(line('p', aiErrorGuide(code)));
         root.appendChild(line('p', msg));
-        root.appendChild(line('p', '기록 자체는 그대로입니다. AI 설명만 확인하지 못했습니다.'));
-      } else {
-        root.appendChild(line('p', '확인 불가'));
+        root.appendChild(line('p', '기록은 그대로입니다. 업무 앱 판정과 보안 기록은 그대로 동작하며, AI 설명만 확인하지 못했습니다.'));
+        return root;
       }
+      // ok 인데 데이터가 없으면 성공으로 처리하지 않는다.
+      if (status !== 'ok' || !ex.data) {
+        root.appendChild(line('p', 'AI 설명을 확인할 수 없습니다(확인 불가).'));
+        return root;
+      }
+
+      const data = ex.data;
+
+      // 방어 1: AI 가 이미 실행했다고 답한 설명은 쓸 수 없다(설명·제안만으로 실행되지 않는다).
+      if (data.executed === true) {
+        root.appendChild(line('p', '이 설명은 쓸 수 없습니다: AI가 이미 조치를 실행했다고 답했습니다(executed:true).', 'explanation-error'));
+        root.appendChild(line('p', '설명·제안만으로 보안 조치가 실행되어서는 안 됩니다. 기록은 그대로입니다.'));
+        return root;
+      }
+
+      // 방어 2: 인용한 근거 ID 가 이 기록의 근거에 모두 있어야 한다. 없으면 지어내지 않는다.
+      const evidenceList = Array.isArray(ev.evidence) ? ev.evidence : [];
+      const evidenceText = new Map(evidenceList.map((e) => [e.id, e.text]));
+      const citedIds = Array.isArray(data.evidenceIds) ? data.evidenceIds : [];
+      const missingIds = citedIds.filter((id) => !evidenceText.has(id));
+      if (citedIds.length === 0 || missingIds.length > 0) {
+        root.appendChild(line('p', '이 설명은 쓸 수 없습니다: 근거가 이 기록과 맞지 않습니다.', 'explanation-error'));
+        if (missingIds.length > 0) {
+          root.appendChild(line('p', '기록에 없는 근거 ID: ' + missingIds.join(', ') + ' — 없는 근거는 지어내지 않습니다.'));
+        } else {
+          root.appendChild(line('p', '인용한 근거가 없습니다. 근거 없는 설명은 쓰지 않습니다.'));
+        }
+        root.appendChild(line('p', '기록은 그대로입니다.'));
+        return root;
+      }
+
+      // --- 성공: 성공한 설명에만 사건을 연결한다 ---
+      root.setAttribute('data-student-explanation-event', ev.id);
+      root.appendChild(line('p', '사건 ID: ' + ev.id));
+      root.appendChild(line('h5', 'AI 설명(참고용)'));
+      root.appendChild(line('p', 'AI가 이 기록을 읽고 쓴 해석입니다. 사실 판단은 아래 근거 글과 원천이 알려 준 현재 상태로 하세요.'));
+      root.appendChild(line('p', data.summary || ''));
+
+      // 인용한 근거 ID — 근거 글.
+      root.appendChild(line('h5', '인용한 근거'));
+      const evUl = document.createElement('ul');
+      citedIds.forEach((id) => evUl.appendChild(line('li', id + ' — ' + evidenceText.get(id))));
+      root.appendChild(evUl);
+
+      // 규칙 ID — 규칙 글.
+      root.appendChild(line('h5', '현재 규칙'));
+      const rules = Array.isArray(ev.rules) ? ev.rules : [];
+      if (rules.length === 0) {
+        root.appendChild(line('p', '규칙 없음'));
+      } else {
+        const rUl = document.createElement('ul');
+        rules.forEach((r) => rUl.appendChild(line('li', r.id + ' — ' + r.text)));
+        root.appendChild(rUl);
+      }
+
+      // 확인되지 않은 현재 상태(unknown)는 확인 불가로만 적고, 정상·안전으로 바꾸지 않는다.
+      root.appendChild(line('h5', '확인되지 않은 현재 상태'));
+      const st = ev.state || {};
+      const unknownKeys = ['access', 'session', 'device'].filter((k) => st[k] === 'unknown');
+      if (unknownKeys.length === 0) {
+        root.appendChild(line('p', '없음'));
+      } else {
+        const uUl = document.createElement('ul');
+        unknownKeys.forEach((k) => uUl.appendChild(line('li', STATE_KO[k] + ': 확인 불가(unknown)')));
+        root.appendChild(uUl);
+        root.appendChild(line('p', '확인할 수 없는 상태는 정상·안전으로 보지 않습니다.'));
+      }
+
+      // 조치 제안: 없으면 없는 까닭, 있으면 사람 확인 필요·미실행.
+      root.appendChild(line('h5', '조치 제안'));
+      const proposals = Array.isArray(data.proposals) ? data.proposals : [];
+      const supported = Array.isArray(ev.supportedActions) ? ev.supportedActions : [];
+      if (proposals.length === 0) {
+        if (supported.length === 0) {
+          root.appendChild(line('p', '연동 시스템이 지원하는 조치가 없어 제안이 없습니다(정상).'));
+        } else {
+          root.appendChild(line('p', 'AI가 이 기록에 맞는 조치를 제안하지 않았습니다. 필요하면 근거를 보고 담당자와 판단하세요.'));
+        }
+        root.appendChild(line('p', 'AI는 아무것도 실행하지 않았습니다.'));
+      } else {
+        const pUl = document.createElement('ul');
+        proposals.forEach((p) => {
+          const li = document.createElement('li');
+          li.appendChild(line('p', (p.action || '') + ' — ' + (p.reason || '')));
+          const pRefs = Array.isArray(p.evidenceIds) ? p.evidenceIds : [];
+          if (pRefs.length > 0) li.appendChild(line('p', '근거: ' + pRefs.join(', ')));
+          li.appendChild(line('p', '사람 확인이 필요하며 실행되지 않았습니다.'));
+          pUl.appendChild(li);
+        });
+        root.appendChild(pUl);
+        root.appendChild(line('p', '제안은 실행되지 않았습니다. 설명·제안만으로 보안 조치가 실행되지는 않습니다.'));
+      }
+
+      if (inp.checkedAt) root.appendChild(line('p', '확인 시각: ' + inp.checkedAt));
       return root;
     },
     renderVulnerabilities() { return '학생 구현 대기: 정확한 설치 버전·OSV 출처·조회 시각·부분 결과·조회 실패를 구분하세요.'; },
